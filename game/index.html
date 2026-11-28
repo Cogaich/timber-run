@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TIMBER RUN! — The Living Voxel Ecosystem</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" aria-label="TIMBER RUN!: a first-person voxel woodland where trees, stones, water and magma are alive"></canvas>
+
+  <div id="vignette"></div>
+  <div id="hurt"></div>
+
+  <!-- ======================= HUD ======================= -->
+  <div id="hud" class="hidden">
+    <div id="crosshair"><i></i><i></i></div>
+
+    <div id="stats" class="panel">
+      <div class="stat-row"><span class="stat-label">TIME</span><span id="stat-time" class="stat-value">0:00</span></div>
+      <div class="stat-row"><span class="stat-label">TREES</span><span id="stat-trees" class="stat-value">0</span></div>
+      <div class="stat-row"><span class="stat-label">COOLED</span><span id="stat-cooled" class="stat-value">0</span></div>
+      <div class="stat-row best"><span class="stat-label">BEST</span><span id="stat-best" class="stat-value">0</span></div>
+    </div>
+
+    <div id="quest-panel" class="panel hidden">
+      <div class="panel-title">THE AWAKENED GROVE</div>
+      <ul id="quest-list"></ul>
+    </div>
+
+    <div id="bottom">
+      <div id="resource-bar">
+        <div id="hearts"></div>
+        <div id="stamina-track"><div id="stamina-fill"></div><span class="bar-label">STAMINA</span></div>
+      </div>
+      <div id="hotbar-wrap">
+        <div id="item-name">Woodsman Axe</div>
+        <div id="hotbar"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="hidden"></div>
+    <div id="hint">LMB chop · RMB place · R spawn grove · C camera · H hide HUD · ESC pause</div>
+  </div>
+
+  <!-- ======================= MAIN MENU ======================= -->
+  <div id="menu" class="screen">
+    <div class="menu-inner">
+      <div class="title-wrap">
+        <h1 id="title"><span class="t-wood">TIMBER</span> <span class="t-leaf">RUN!</span></h1>
+        <div id="splash">The trees have legs!</div>
+        <p class="subtitle">The Living Voxel Ecosystem</p>
+      </div>
+
+      <div class="menu-panel panel">
+        <button class="wood-btn primary" id="btn-play">Play Endless Survival</button>
+        <button class="wood-btn" id="btn-story">Story Mode <em>(The Awakened Grove)</em></button>
+        <button class="wood-btn" id="btn-howto">How to Play / Controls</button>
+        <div id="badge-slot" class="hidden"></div>
+      </div>
+
+      <p class="footnote">First-person voxel woodland · mouse + keyboard · <span id="menu-best">no run yet</span></p>
+    </div>
+  </div>
+
+  <!-- ======================= HOW TO PLAY ======================= -->
+  <div id="howto" class="screen hidden">
+    <div class="modal panel">
+      <div class="panel-title">HOW TO PLAY</div>
+      <div class="keys">
+        <div><kbd>W A S D</kbd><span>walk</span></div>
+        <div><kbd>Space</kbd><span>jump</span></div>
+        <div><kbd>Shift</kbd><span>sprint</span></div>
+        <div><kbd>Mouse</kbd><span>look around</span></div>
+        <div><kbd>Left click</kbd><span>swing tool / break a block</span></div>
+        <div><kbd>Right click</kbd><span>place block (or eat the apple)</span></div>
+        <div><kbd>1 &ndash; 9</kbd><span>choose a hotbar slot (or scroll)</span></div>
+        <div><kbd>R</kbd><span>stage a grove of living blocks</span></div>
+        <div><kbd>C</kbd><span>third-person camera</span></div>
+        <div><kbd>H</kbd><span>hide the HUD</span></div>
+        <div><kbd>Esc</kbd><span>pause</span></div>
+      </div>
+
+      <div class="panel-title small">THE TWIST</div>
+      <p class="blurb">
+        Everything in this grove is alive. Hold the <b>Woodsman Axe</b> and the trees uproot
+        themselves and run, eyes wide, legs flailing. Hold the <b>Quarry Pick</b> and the granite
+        scuttles off to hide behind a ridge. Water hunts magma across the meadow &mdash; and whatever
+        it catches turns to cold basalt. Chop a runner and the whole grove comes for you.
+      </p>
+      <div class="panel-title small">HOW YOU SURVIVE</div>
+      <p class="blurb">
+        Endless survival: stay on your feet and keep the score climbing. Time, felled trees and
+        cooled magma all count. Trees you enrage charge and ram you, magma burns, and the edge of
+        the grove is a long way down.
+      </p>
+      <button class="wood-btn" id="btn-howto-close">Back</button>
+    </div>
+  </div>
+
+  <!-- ======================= PAUSE ======================= -->
+  <div id="pause" class="screen hidden">
+    <div class="modal panel narrow">
+      <div class="panel-title">PAUSED</div>
+      <p class="blurb small">The grove is holding its breath.</p>
+      <button class="wood-btn primary" id="btn-resume">Resume</button>
+      <button class="wood-btn" id="btn-pause-reset">Reset World</button>
+      <button class="wood-btn" id="btn-pause-menu">Main Menu</button>
+    </div>
+  </div>
+
+  <!-- ======================= LOSE ======================= -->
+  <div id="lose" class="screen hidden">
+    <div class="modal panel narrow lose-panel">
+      <div class="panel-title danger" id="lose-title">THE FOREST GOT YOU!</div>
+      <p class="lose-reason" id="lose-reason">Trampled by a furious cedar.</p>
+      <div class="lose-stats">
+        <div><span>Trees Harvested</span><b id="lose-trees">0</b></div>
+        <div><span>Time Survived</span><b id="lose-time">0:00</b></div>
+        <div><span>Best Score</span><b id="lose-best">0</b></div>
+        <div><span>Score</span><b id="lose-score">0</b></div>
+      </div>
+      <button class="wood-btn primary" id="btn-respawn">Respawn</button>
+      <button class="wood-btn" id="btn-lose-reset">Reset World</button>
+      <button class="wood-btn" id="btn-lose-menu">Main Menu</button>
+    </div>
+  </div>
+
+  <!-- ======================= VICTORY ======================= -->
+  <div id="victory" class="screen hidden">
+    <div class="modal panel narrow">
+      <div class="panel-title" id="victory-title">THE GROVE'S HEART IS YOURS</div>
+      <p class="blurb">The wild voxels still refuse to sit still&hellip;</p>
+      <button class="wood-btn primary" id="btn-continue">Continue Endless Survival</button>
+      <button class="wood-btn" id="btn-victory-menu">Main Menu</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
