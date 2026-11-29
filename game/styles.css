@@ -183,24 +183,35 @@ html, body {
   paint-order: stroke fill;
 }
 
+/* Sits in open sky below the title, right-aligned, so the bounce can never
+   cross a single letter of TIMBER RUN!. */
 #splash {
-  position: absolute;
-  right: -8px;
-  top: 4px;
+  position: relative;
+  margin: 18px 0 0 auto;
+  width: max-content;
+  max-width: min(100%, 360px);
+  text-align: right;
   transform: rotate(-8deg);
-  font-size: 14px;
+  transform-origin: 100% 50%;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: .04em;
   color: #ffe08a;
   text-shadow: 0 2px 0 #6b3f0c, 0 0 16px rgba(255, 180, 60, .55);
   animation: splash-bob 1.6s ease-in-out infinite;
-  max-width: 210px;
   line-height: 1.25;
 }
 @keyframes splash-bob {
   0%, 100% { transform: rotate(-8deg) translateY(0) scale(1); }
   50% { transform: rotate(-6deg) translateY(-7px) scale(1.045); }
 }
+
+/* staged captures hold still: no CSS bounce, no modal pop-in, and no label or
+   bar mid-transition, so two captures of one preset are pixel-identical */
+body.shot #splash { animation: none; transform: rotate(-8deg); }
+body.shot .modal { animation: none; }
+body.shot #item-name { transition: none; opacity: 1; }
+body.shot #stamina-fill { transition: none; }
 
 .subtitle {
   margin: 16px 0 0;

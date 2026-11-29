@@ -6,8 +6,8 @@ import { buildTextures } from './textures.js';
 import { World, SIZE, HEIGHT, WATER_LEVEL } from './world.js';
 import { BLOCK, BLOCKS, blockCubeMaterials } from './blocks.js';
 import { Particles } from './particles.js';
-import { LivingTree, StoneCreature } from './entities.js';
-import { clamp } from './noise.js';
+import { LivingTree, StoneCreature, ElementalBlock } from './entities.js';
+import { clamp, fbm, makeRng } from './noise.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -270,14 +270,21 @@ function buildAvatar() {
     avatarParts[side < 0 ? 'armL' : 'armR'] = shoulder;
   }
 
+  // a slightly oversized axe so the brass head reads clearly in a 3/4 shot
   const axe = new THREE.Group();
-  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.5, 0.05), new THREE.MeshLambertMaterial({ color: 0x8a5a33 }));
-  handle.position.y = -0.2;
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.6, 0.06), new THREE.MeshLambertMaterial({ color: 0x8a5a33 }));
+  handle.position.y = -0.24;
   axe.add(handle);
-  const axeHead = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.07), new THREE.MeshLambertMaterial({ color: 0xf0b03c }));
-  axeHead.position.set(0.05, 0.02, 0);
+  const axeHead = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.19, 0.09), new THREE.MeshLambertMaterial({ color: 0xf0b03c }));
+  axeHead.position.set(0.08, 0.04, 0);
   axe.add(axeHead);
-  axe.position.set(0, -0.5, 0);
+  const axeEdge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.19, 0.06), new THREE.MeshLambertMaterial({ color: 0xd7dbe4 }));
+  axeEdge.position.set(0.22, 0.04, 0);
+  axe.add(axeEdge);
+  axe.scale.setScalar(1.3);
+  axe.rotation.x = 0.55;
+  axe.position.set(0, -0.52, 0.02);
+  avatarParts.axe = axe;
   avatarParts.armR.add(axe);
 }
 
@@ -292,7 +299,17 @@ function updateAvatar() {
   avatarParts.legL.rotation.x = stride;
   avatarParts.legR.rotation.x = -stride;
   avatarParts.armL.rotation.x = -stride * 0.8;
-  avatarParts.armR.rotation.x = stride * 0.8 - 0.25;
+  const axeOut = SLOTS[selected].key === 'axe';
+  if (axeOut) {
+    // right arm raised ~40 degrees forward and out, axe head clear of the torso
+    avatarParts.armR.rotation.x = 0.68 + Math.sin(player.bob) * 0.035;
+    avatarParts.armR.rotation.z = 0.28;
+    avatarParts.axe.rotation.x = -0.52;
+    avatarParts.axe.rotation.z = -0.12;
+  } else {
+    avatarParts.armR.rotation.x = stride * 0.8 - 0.25;
+    avatarParts.armR.rotation.z = 0;
+  }
 }
 
 buildAvatar();
@@ -314,6 +331,8 @@ let hudTimer = 0;
 let toastTimer = 0;
 let thirdPerson = false;
 let stageTick = null;
+let frozen = false;
+let stagedCamera = false;
 let best = 0;
 try { best = Number(localStorage.getItem('timberrun.best')) || 0; } catch { best = 0; }
 
@@ -492,9 +511,12 @@ function resetRunStats() {
   renderQuests();
 }
 
-function startRun(newMode, newSeed = (Math.random() * 1e9) | 0) {
+function startRun(newMode, newSeed = (Math.random() * 1e9) | 0, options = {}) {
   mode = newMode;
   thirdPerson = false;
+  frozen = false;
+  stagedCamera = false;
+  document.body.classList.remove('shot');
   makeWorld(newSeed);
   resetPlayer();
   resetRunStats();
@@ -502,7 +524,7 @@ function startRun(newMode, newSeed = (Math.random() * 1e9) | 0) {
   setScreens(null);
   updateHud(true);
   showToast(newMode === 'story' ? 'The grove remembers you…' : 'Timber Run! The trees are watching.');
-  lockPointer();
+  if (options.lock !== false) lockPointer();
 }
 
 function pauseGame() {
@@ -957,6 +979,66 @@ function useSecondary() {
 }
 
 /* ------------------------------------------------------------------ */
+/* living motion: dust, leaves, embers                                 */
+/* ------------------------------------------------------------------ */
+
+const fxPos = new THREE.Vector3();
+
+function emitTreeMotion(tree, dt) {
+  tree.fxTimer = (tree.fxTimer ?? 0) - dt;
+  if (tree.fxTimer > 0) return;
+  const p = tree.group.position;
+  if (Math.hypot(p.x - player.pos.x, p.z - player.pos.z) > 32) {
+    tree.fxTimer = 0.2;
+    return;
+  }
+
+  const running = tree.state === 'flee' || tree.state === 'charge';
+  if (!running) {
+    tree.fxTimer = 0.2;
+    return;
+  }
+
+  tree.fxTimer = tree.state === 'charge' ? 0.1 : 0.13;
+  const yaw = tree.group.rotation.y;
+  const fx = Math.sin(yaw);
+  const fz = Math.cos(yaw);
+  const sx = fz;
+  const sz = -fx;
+  for (const side of [-1, 1]) {
+    fxPos.set(p.x - fx * 0.38 + sx * side * 0.27, p.y + 0.13, p.z - fz * 0.38 + sz * side * 0.27);
+    particles.spawn({ position: fxPos, tile: 'loam', count: 2, speed: 1.5, life: 0.55, gravity: -2, size: 0.25, spread: 0.55, up: 0.4 });
+    particles.spawn({ position: fxPos, tile: 'sand', count: 1, speed: 1.2, life: 0.5, gravity: -2, size: 0.17, spread: 0.4, up: 0.55 });
+    if (particles.rng() < 0.55) {
+      particles.spawn({ position: fxPos, tile: 'steam', count: 1, speed: 0.9, life: 0.42, gravity: -0.4, size: 0.15, spread: 0.35, up: 0.5 });
+    }
+  }
+
+  if (particles.rng() < 0.5) {
+    fxPos.set(p.x - fx * 0.8, p.y + 3.25, p.z - fz * 0.8);
+    particles.spawn({ position: fxPos, tile: 'leaves', count: 2, speed: 0.9, life: 1.3, gravity: -3.2, size: 0.17, spread: 0.8, up: 0.25 });
+  }
+
+  if (tree.state === 'charge' && particles.rng() < 0.6) {
+    fxPos.set(p.x, p.y + 4.2, p.z);
+    particles.spawn({ position: fxPos, tile: 'crimson', count: 1, speed: 0.7, life: 0.7, gravity: 1.2, size: 0.1, spread: 0.5, up: 1.4 });
+  }
+}
+
+function emitElementMotion(element, dt) {
+  element.fxTimer = (element.fxTimer ?? 0) - dt;
+  if (element.fxTimer > 0) return;
+  element.fxTimer = element.element === 'magma' ? 0.2 : 0.3;
+  const p = element.group.position;
+  fxPos.set(p.x, p.y + element.body.position.y + 0.55, p.z);
+  if (element.element === 'magma') {
+    particles.spawn({ position: fxPos, tile: 'ember', count: 1, speed: 0.7, life: 0.7, gravity: 1.6, size: 0.1, spread: 0.55, up: 1.5 });
+  } else {
+    particles.spawn({ position: fxPos, tile: 'steam', count: 1, speed: 0.8, life: 0.6, gravity: 0.6, size: 0.12, spread: 0.5, up: 1.1 });
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* world pulse: water cooling, entity updates, contact damage          */
 /* ------------------------------------------------------------------ */
 
@@ -987,6 +1069,8 @@ function worldPulse(dt) {
   for (const e of entities) {
     if (!e.alive) continue;
     e.update(dt, ctx);
+    if (e.kind === 'tree') emitTreeMotion(e, dt);
+    else if (e.kind === 'element') emitElementMotion(e, dt);
     if (e.kind === 'tree' && e.state === 'charge') {
       const dx = e.group.position.x - player.pos.x;
       const dz = e.group.position.z - player.pos.z;
@@ -1012,16 +1096,28 @@ function updateCamera(dt) {
   aimRay();
   const euler = new THREE.Euler(player.pitch, player.yaw, 0, 'YXZ');
 
+  if (stagedCamera) {
+    updateAvatar();
+    return;
+  }
+
   if (thirdPerson) {
+    // over-the-shoulder 3/4 action angle: camera sits right and low behind the
+    // woodsman, so the avatar frames the left third and the held axe stays clear
     const back = new THREE.Vector3(0, 0, 1).applyEuler(euler);
     const right = new THREE.Vector3(1, 0, 0).applyEuler(new THREE.Euler(0, player.yaw, 0));
-    const hit = world.raycast(eyePos, back, 5.2);
-    let dist = 4.2;
-    if (hit) dist = Math.max(0.8, hit.t - 0.35);
-    desiredCam.copy(eyePos).addScaledVector(back, dist).addScaledVector(right, 0.55);
-    desiredCam.y += 0.3;
+    const shoulder = right.clone();
+    const hit = world.raycast(eyePos, back, 5.4);
+    let dist = 4.6;
+    if (hit) dist = Math.max(0.85, hit.t - 0.35);
+    desiredCam.copy(eyePos).addScaledVector(back, dist).addScaledVector(shoulder, 1.12);
+    desiredCam.y += 0.42;
     camera.position.copy(desiredCam);
-    camera.lookAt(eyePos.x + forward.x * 4, eyePos.y + forward.y * 4, eyePos.z + forward.z * 4);
+    camera.lookAt(
+      eyePos.x + forward.x * 5.2 - shoulder.x * 0.5,
+      eyePos.y + forward.y * 5.2 + 0.3,
+      eyePos.z + forward.z * 5.2 - shoulder.z * 0.5,
+    );
   } else {
     const moving = Math.hypot(player.vel.x, player.vel.z) > 0.5 && player.onGround;
     const bobY = moving ? Math.sin(player.bob) * 0.05 : 0;
@@ -1043,6 +1139,7 @@ function updateCamera(dt) {
 }
 
 function updateMenuCamera(dt) {
+  if (stagedCamera) return;
   orbit.angle += dt * 0.07;
   const cx = SIZE / 2;
   const cz = SIZE / 2;
@@ -1087,6 +1184,13 @@ let lastTime = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
   lastTime = now;
+
+  if (frozen) {
+    // screenshot staging locks the whole simulation on one crisp action frame
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+    return;
+  }
 
   if (state === 'playing') {
     elapsed += dt;
@@ -1139,180 +1243,616 @@ updateHeldModel();
 refreshHotbar();
 refreshHearts();
 
-/* TEMP screenshot staging: ?shot=02|03|04 */
-function lookFrom(px, py, pz, tx, ty, tz) {
-  const dx = tx - px;
-  const dy = ty - py;
-  const dz = tz - pz;
-  const flat = Math.hypot(dx, dz) || 0.001;
-  player.yaw = Math.atan2(-dx, -dz);
-  player.pitch = Math.atan2(dy, flat);
-}
+/* ------------------------------------------------------------------ */
+/* deterministic screenshot staging                                    */
+/*                                                                     */
+/* Everything below is opt-in: normal gameplay never touches it.       */
+/*   ?shot=menu|hero|elemental|defeat                                  */
+/*   window.__stageShot('hero')  -> Promise (resolves after two frames) */
+/*   window.__setFrozen(true)    -> locks the simulation on this frame  */
+/* ------------------------------------------------------------------ */
 
-function stageScreenshot(tag) {
-  if (tag === '01') return;
-  startRun('endless', 20271128);
-  dom.toast.classList.remove('show');
-  dom.toast.classList.add('hidden');
+let stageRng = makeRng(0x51ce5eed);
+particles.rng = () => stageRng();
 
-  if (tag === '02') {
-    selectSlot(0);
-    thirdPerson = true;
-    player.pitch = -0.16;
-    player.yaw = Math.atan2(-(SIZE / 2 - player.pos.x), -(SIZE / 2 - player.pos.z));
-    const runners = [];
-    for (let i = 0; i < 5; i++) {
-      const tree = new LivingTree(scene, tiles, player.pos.x, player.pos.z - 8);
-      tree.place(world);
-      tree.state = 'flee';
-      tree.showAlert('bang');
-      entities.push(tree);
-      runners.push(tree);
-    }
-    // pin the runners in view every rendered frame: legs churn, loam flies,
-    // and the nearest three glance back at the axe
-    const specs = [
-      { a: -0.58, d: 6.6 }, { a: -0.29, d: 4.9 }, { a: 0.01, d: 6.9 }, { a: 0.31, d: 5.2 }, { a: 0.58, d: 7.3 },
-    ];
-    stageTick = () => {
-      runners.forEach((tree, i) => {
-        if (!tree.alive) return;
-        const spec = specs[i];
-        const angle = player.yaw + spec.a;
-        const x = player.pos.x - Math.sin(angle) * spec.d;
-        const z = player.pos.z - Math.cos(angle) * spec.d;
-        const gy = world.surfaceY(x, z);
-        const groundY = Number.isFinite(gy) ? gy : player.pos.y;
-        tree.group.position.set(x, groundY, z);
-        tree.state = 'flee';
-        tree.showAlert('bang');
-        if (i < 3) tree.group.rotation.y = Math.atan2(player.pos.x - x, player.pos.z - z);
-        if (Math.random() < 0.22) {
-          particles.spawn({
-            position: new THREE.Vector3(x, groundY + 0.06, z),
-            tile: 'loam', count: 1, speed: 0.8, life: 0.45, gravity: -3, size: 0.1, spread: 0.45, up: 0.25,
-          });
-        }
-      });
-    };
-  } else if (tag === '03') {
-    // Water hunts the stranded magma vent: blocks crowd in from the pond side, the
-    // rims they lean on cool to basalt, and steam climbs off the meeting line.
-    const toPond = new THREE.Vector2(26 - 38, 34 - 26).normalize();
-    let vent = null;
-    let bestD = Infinity;
-    for (const s of world.magmaSpots) {
-      const d = Math.hypot(s.x - 38, s.z - 26);
-      if (d < bestD) { bestD = d; vent = s; }
-    }
-    if (vent) {
-      const level = vent.y;
-      const magma = [];
-      for (let dz = -2; dz <= 2; dz++) {
-        for (let dx = -2; dx <= 2; dx++) {
-          if (world.get(vent.x + dx, level, vent.z + dz) === BLOCK.MAGMA) magma.push({ x: vent.x + dx, z: vent.z + dz });
-        }
-      }
-      // water sites just off the vent, on the ground: flank the magma so it stays in view
-      const sites = [];
-      for (const m of magma) {
-        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
-          const x = m.x + dx;
-          const z = m.z + dz;
-          if (world.get(x, level, z) !== BLOCK.AIR) continue;
-          if (world.get(x, level - 1, z) === BLOCK.AIR) continue;
-          if (sites.some((s) => s.x === x && s.z === z)) continue;
-          const along = (x - vent.x) * toPond.x + (z - vent.z) * toPond.y;
-          const lateral = Math.abs((x - vent.x) * -toPond.y + (z - vent.z) * toPond.x);
-          if (along < -1.5) continue;
-          sites.push({ x, y: level, z, lateral });
-        }
-      }
-      sites.sort((a, b) => b.lateral - a.lateral);
-      const water = [];
-      for (const s of sites) {
-        world.edit(s.x, level, s.z, BLOCK.WATER);
-        water.push(s);
-        if (water.length >= 3) break;
-      }
-      // the magma each water block leans on turns to cold basalt
-      const steamAt = [];
-      let cooled = 0;
-      for (const w of water) {
-        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          if (cooled >= 2) break;
-          if (coolAt(w.x + dx, level, w.z + dz)) {
-            cooled++;
-            steamAt.push(new THREE.Vector3(w.x + dx + 0.5, level + 0.9, w.z + dz + 0.5));
-          }
-        }
-      }
-
-      // stand a few paces off on the pond side, held a little above the slope so the
-      // view down onto the vent is clear (first-person: the feet are never in frame)
-      const target = new THREE.Vector3(vent.x + 0.5, level + 0.5, vent.z + 0.5);
-      let stand = null;
-      for (let d = 6; d <= 8 && !stand; d += 0.5) {
-        for (let k = 0; k <= 6 && !stand; k++) {
-          for (const sign of k === 0 ? [1] : [1, -1]) {
-            if (stand) break;
-            const a = Math.atan2(toPond.y, toPond.x) + sign * k * 0.18;
-            const sx = vent.x + 0.5 + Math.cos(a) * d;
-            const sz = vent.z + 0.5 + Math.sin(a) * d;
-            const gy = world.surfaceY(sx, sz);
-            if (!Number.isFinite(gy) || gy <= WATER_LEVEL + 1 || gy >= HEIGHT - 2) continue;
-            if (world.get(Math.floor(sx), gy, Math.floor(sz)) !== BLOCK.AIR) continue;
-            const feetY = Math.max(gy + 0.05, level + 0.55);
-            const eye = new THREE.Vector3(sx, feetY + EYE, sz);
-            // clear line to the vent's top face, not the aim point inside the block
-            const surface = new THREE.Vector3(vent.x + 0.5, level + 1.05, vent.z + 0.5);
-            const dir = surface.sub(eye);
-            const dist = dir.length();
-            dir.normalize();
-            const hit = world.raycast(eye, dir, dist);
-            if (hit && hit.t < dist - 0.5) continue;
-            stand = { x: sx, y: feetY, z: sz };
-          }
-        }
-      }
-      if (stand) {
-        player.pos.set(stand.x, stand.y, stand.z);
-        player.vel.set(0, 0, 0);
-        lookFrom(stand.x, stand.y + EYE, stand.z, target.x, target.y, target.z);
-      }
-      selectSlot(5);
-
-      document.title = `diag vent=${vent.x},${vent.y},${vent.z} water=${water.length} cooled=${cooled} stand=${stand ? `${stand.x.toFixed(1)},${stand.y.toFixed(1)},${stand.z.toFixed(1)}` : 'none'} sites=${sites.length}`;
-      for (const w of water.slice(0, 2)) steamAt.push(new THREE.Vector3(w.x + 0.5, w.y + 0.9, w.z + 0.5));
-      let steamFrame = 0;
-      stageTick = () => {
-        if (stand) {
-          player.pos.set(stand.x, stand.y, stand.z);
-          player.vel.set(0, 0, 0);
-        }
-        if (steamFrame++ % 3 !== 0) return;
-        for (const p of steamAt) {
-          particles.spawn({ position: p, tile: 'steam', count: 1, speed: 0.9, life: 0.9, size: 0.13, gravity: 1.5, up: 1.2 });
-        }
-      };
-    }
-  } else if (tag === '04') {
-    // stand the player at the spawn looking over the grove before the run ends, so the
-    // lose screen sits over a real frame rather than the unpositioned opening camera
-    const spawn = world.spawn;
-    player.pos.set(spawn.x, spawn.y + 0.05, spawn.z);
-    player.vel.set(0, 0, 0);
-    lookFrom(player.pos.x, player.pos.y + EYE, player.pos.z, 26.5, 15.5, 34.5);
-    updateCamera(1 / 60);
-    stats.trees = 4;
-    stats.stones = 2;
-    stats.cooled = 2;
-    elapsed = 83;
-    endRun('THE FOREST GOT YOU!', 'Trampled by a furious cedar.');
+function seededBuild(fn) {
+  const saved = Math.random;
+  Math.random = stageRng;
+  try {
+    return fn();
+  } finally {
+    Math.random = saved;
   }
 }
 
-const shotTag = new URLSearchParams(location.search).get('shot');
-if (shotTag) stageScreenshot(shotTag);
+const fwdOf = (yaw) => ({ x: -Math.sin(yaw), z: -Math.cos(yaw) });
+const rightOf = (yaw) => ({ x: Math.cos(yaw), z: -Math.sin(yaw) });
+
+/** Yaw that turns a tree's face (local +Z) toward a world point. */
+const yawTo = (x, z, tx, tz) => Math.atan2(tx - x, tz - z);
+
+
+function surfaceAt(x, z) {
+  const y = world.surfaceY(x, z);
+  return Number.isFinite(y) ? y : player.pos.y;
+}
+
+let stageFrame = null;
+
+function setStageCamera(px, py, pz, tx, ty, tz) {
+  camera.position.set(px, py, pz);
+  camera.lookAt(tx, ty, tz);
+  camera.updateMatrixWorld();
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  dir.y = 0;
+  dir.normalize();
+  stageFrame = { x: px, y: py, z: pz, fx: dir.x, fz: dir.z, rx: -dir.z, rz: dir.x };
+  stagedCamera = true;
+  heldGroup.visible = false;
+}
+
+/** A grounding spot measured from the stage camera: d along the view, s right. */
+function stageSpot(d, s) {
+  return { x: stageFrame.x + stageFrame.fx * d + stageFrame.rx * s, z: stageFrame.z + stageFrame.fz * d + stageFrame.rz * s };
+}
+
+function beginStageWorld(seed) {
+  seededBuild(() => {
+    mode = 'endless';
+    thirdPerson = false;
+    makeWorld(seed);
+    // staged scenes cast their own players: no stray rooted trees or stones may
+    // wander through the frame while it is locked
+    clearEntities();
+    resetPlayer();
+    resetRunStats();
+  });
+}
+
+/** A few quiet, rooted trees to give a staged scene depth beyond the actors. */
+function stageBackdrop(x, z, yaw, specs) {
+  const f = fwdOf(yaw);
+  const r = rightOf(yaw);
+  for (const spec of specs) {
+    const tree = stageTreeAt(x + f.x * spec.d + r.x * spec.l, z + f.z * spec.d + r.z * spec.l, {
+      phase: 0,
+      lean: 0,
+      facing: spec.turn ?? 0,
+      alert: null,
+    });
+    tree.state = 'rooted';
+    tree.body.rotation.x = 0;
+    tree.body.position.y = 0.64;
+    tree.legs[0].rotation.x = 0;
+    tree.legs[1].rotation.x = 0;
+    tree.head.rotation.y = 0;
+  }
+}
+
+function stageTreeAt(x, z, { phase = 1.2, lean = 0.5, facing = 0, alert = 'bang', enraged = false } = {}) {
+  const tree = seededBuild(() => {
+    const t = new LivingTree(scene, tiles, x, z);
+    t.place(world);
+    entities.push(t);
+    return t;
+  });
+  tree.group.rotation.y = facing;
+  tree.state = enraged ? 'charge' : 'flee';
+  if (enraged) tree.setEnraged(true);
+  tree.poseSprint(phase, lean);
+  if (alert) tree.showAlert(alert);
+  return tree;
+}
+
+function stageElementalAt(x, z, element, { phase = 1.0, lean = 0.14, facing = 0 } = {}) {
+  const creature = seededBuild(() => {
+    const e = new ElementalBlock(scene, tiles, x, z, element);
+    e.place(world);
+    entities.push(e);
+    return e;
+  });
+  creature.faceYaw(facing);
+  creature.poseHop(phase, lean);
+  return creature;
+}
+
+/**
+ * Raise a ring of overlapping, rounded turf mounds beyond a staged meadow.
+ * A continuous embankment reads as contour terracing; discrete mounds give
+ * the lumpy, layered skyline of rolling wooded hills.
+ */
+function stageHills(cx, cz, yaw, { base, mounds, seed = 0x51ce } = {}) {
+  const f = fwdOf(yaw);
+  const r = rightOf(yaw);
+  const field = new Map();
+  for (const m of mounds) {
+    const mx = cx + f.x * m.d + r.x * m.l;
+    const mz = cz + f.z * m.d + r.z * m.l;
+    const x0 = Math.floor(mx - m.r);
+    const x1 = Math.ceil(mx + m.r);
+    const z0 = Math.floor(mz - m.r);
+    const z1 = Math.ceil(mz + m.r);
+    for (let x = Math.max(2, x0); x <= Math.min(SIZE - 3, x1); x++) {
+      for (let z = Math.max(2, z0); z <= Math.min(SIZE - 3, z1); z++) {
+        const dist = Math.hypot(x - mx, z - mz);
+        if (dist > m.r) continue;
+        const lift = Math.sin((1 - dist / m.r) * Math.PI / 2);
+        const wobble = 0.88 + 0.24 * fbm(x * 0.27, z * 0.27, seed, 2);
+        const peak = base + Math.round(m.h * lift * lift * wobble);
+        const key = x * 128 + z;
+        if (peak > (field.get(key) ?? -Infinity)) field.set(key, peak);
+      }
+    }
+  }
+  let raised = 0;
+  for (const [key, peak] of field) {
+    const x = Math.floor(key / 128);
+    const z = key % 128;
+    const sy = Math.round(world.surfaceY(x, z));
+    if (!Number.isFinite(sy) || peak <= sy) continue;
+    for (let y = sy; y < peak; y++) {
+      // turf the crest so the hills read green instead of as bare dirt steps
+      world.set(x, y, z, y >= peak - 2 ? BLOCK.TURF : BLOCK.LOAM);
+    }
+    raised++;
+  }
+  if (raised) world.buildAllChunks();
+  return raised;
+}
+
+function treeDustBurst(tree, count = 4) {
+  const p = tree.group.position;
+  const yaw = tree.group.rotation.y;
+  const fx = Math.sin(yaw);
+  const fz = Math.cos(yaw);
+  const sx = fz;
+  const sz = -fx;
+  for (const side of [-1, 1]) {
+    const foot = new THREE.Vector3(
+      p.x - fx * 0.42 + sx * side * 0.27,
+      p.y + 0.14,
+      p.z - fz * 0.42 + sz * side * 0.27,
+    );
+    particles.spawn({ position: foot, tile: 'loam', count: Math.max(3, count), speed: 2.1, life: 0.7, gravity: -2, size: 0.34, spread: 0.7, up: 0.5 });
+    particles.spawn({ position: foot, tile: 'sand', count: 3, speed: 1.7, life: 0.6, gravity: -2, size: 0.24, spread: 0.55, up: 0.65 });
+    particles.spawn({ position: foot, tile: 'steam', count: 3, speed: 1.2, life: 0.5, gravity: -0.3, size: 0.2, spread: 0.45, up: 0.8 });
+  }
+  const canopy = new THREE.Vector3(p.x - fx * 0.9, p.y + 3.3, p.z - fz * 0.9);
+  particles.spawn({ position: canopy, tile: 'leaves', count: 3, speed: 0.9, life: 1.25, gravity: -3.2, size: 0.18, spread: 0.8, up: 0.2 });
+}
+
+function enragedSparks(tree) {
+  const p = tree.group.position;
+  const top = new THREE.Vector3(p.x, p.y + 4.25, p.z);
+  particles.spawn({ position: top, tile: 'crimson', count: 5, speed: 0.9, life: 0.85, gravity: 1.1, size: 0.11, spread: 0.75, up: 1.7 });
+  particles.spawn({ position: top, tile: 'ember', count: 3, speed: 0.7, life: 0.8, gravity: 1.4, size: 0.1, spread: 0.6, up: 1.9 });
+}
+
+function steamPuff(x, y, z, count = 6) {
+  particles.spawn({
+    position: new THREE.Vector3(x, y, z),
+    tile: 'steam', count, speed: 0.9, life: 1.25, gravity: 1.4, size: 0.22, spread: 0.55, up: 1.5,
+  });
+}
+
+function placeBasaltBlock(x, z) {
+  const gy = surfaceAt(x, z);
+  const bx = Math.floor(x);
+  const bz = Math.floor(z);
+  const by = Math.floor(gy) - 1;
+  if (by < 1) return null;
+  world.edit(bx, by, bz, BLOCK.BASALT);
+  return new THREE.Vector3(bx + 0.5, by + 1.05, bz + 0.5);
+}
+
+function warmParticles(steps = 8) {
+  for (let i = 0; i < steps; i++) particles.update(1 / 60);
+}
+
+/**
+ * Level a meadow patch under a staged scene, using the real block world, so
+ * legs, dust and grounded props read without a terrain ledge cutting them off.
+ */
+function flattenStageClearing(cx, cz, halfW, halfD, yaw) {
+  const f = fwdOf(yaw);
+  const r = rightOf(yaw);
+  const skirt = 9;
+  const cells = [];
+  // Walk the clearing's axis-aligned bounding box and test each whole column
+  // against the rotated footprint. Stepping along f/r and rounding instead
+  // visits some columns twice and skips others, which punched the repeating
+  // 1x1 holes through an otherwise levelled meadow.
+  const reachX = Math.abs(f.x) * halfD + Math.abs(r.x) * halfW;
+  const reachZ = Math.abs(f.z) * halfD + Math.abs(r.z) * halfW;
+  let top = -Infinity;
+  for (let x = Math.floor(cx - reachX - skirt); x <= Math.ceil(cx + reachX + skirt); x++) {
+    for (let z = Math.floor(cz - reachZ - skirt); z <= Math.ceil(cz + reachZ + skirt); z++) {
+      if (x < 1 || x >= SIZE - 1 || z < 1 || z >= SIZE - 1) continue;
+      const dx = x - cx;
+      const dz = z - cz;
+      const over = Math.max(Math.abs(dx * f.x + dz * f.z) - halfD, Math.abs(dx * r.x + dz * r.z) - halfW);
+      if (over > 0 && over > skirt) continue;
+      const sy = surfaceAt(x, z);
+      if (over <= 0 && Number.isFinite(sy)) top = Math.max(top, Math.round(sy));
+      cells.push([x, z, over]);
+    }
+  }
+  if (!Number.isFinite(top)) top = Math.round(surfaceAt(cx, cz));
+  top = Math.max(2, Math.min(HEIGHT - 6, top));
+
+  for (const [x, z, over] of cells) {
+    // Level the clearing itself, then blend its edge back into the natural
+    // terrain over the skirt so the meadow never ends in a plateau cliff.
+    let target = top;
+    if (over > 0) {
+      const natural = Math.round(world.heightAt(x, z));
+      target = Math.round(top + (natural - top) * (over / skirt));
+    }
+    target = Math.max(2, Math.min(HEIGHT - 6, target));
+    // carve everything above the stage height, then fill down to the first
+    // solid block so the clearing is one supported, fully turfed surface
+    for (let y = target + 1; y < HEIGHT; y++) {
+      if (world.get(x, y, z) !== BLOCK.AIR) world.set(x, y, z, BLOCK.AIR);
+    }
+    for (let y = target; y >= 0; y--) {
+      if (world.get(x, y, z) !== BLOCK.AIR) break;
+      world.set(x, y, z, y === target ? BLOCK.TURF : BLOCK.LOAM);
+    }
+    world.set(x, target, z, BLOCK.TURF);
+  }
+  world.buildAllChunks();
+  return top + 1;
+}
+
+/* 1. MENU: the live grove framed on three sprinting trees, menu UI on top. */
+function stageMenu() {
+  stageRng = makeRng(0x4d3e17);
+  beginStageWorld(20271128);
+  state = 'menu';
+  setScreens('menu');
+  dom.hud.classList.add('hidden');
+
+  const spawn = world.spawn;
+  const yaw = Math.atan2(-(SIZE / 2 - spawn.x), -(SIZE / 2 - spawn.z));
+  const f = fwdOf(yaw);
+  const r = rightOf(yaw);
+  const center = { x: spawn.x + f.x * 5.0, z: spawn.z + f.z * 5.0 };
+  const ground = flattenStageClearing(center.x, center.z, 10, 14, yaw);
+  const cam = { x: center.x - f.x * 10.5, y: ground + 2.15, z: center.z - f.z * 10.5 };
+  setStageCamera(cam.x, cam.y, cam.z, center.x + f.x * 1.4 + r.x * 1.1, ground + 1.35, center.z + f.z * 1.4 + r.z * 1.1);
+
+  stageHills(center.x, center.z, yaw, {
+    base: ground - 1,
+    seed: 0x51c3,
+    mounds: [
+      { d: 20, l: -18, r: 11, h: 5 },
+      { d: 25, l: -3, r: 12, h: 6 },
+      { d: 22, l: 13, r: 11, h: 5.5 },
+      { d: 29, l: 26, r: 10, h: 4.5 },
+      { d: 18, l: 31, r: 9, h: 4 },
+    ],
+  });
+  stageBackdrop(center.x, center.z, yaw, [
+    { d: 18, l: -13 }, { d: 24, l: -4 }, { d: 20, l: 13 },
+    { d: 28, l: 5 }, { d: 26, l: 20 }, { d: 22, l: 27 },
+  ]);
+
+  // Runners are placed in camera space so their spacing reads on screen: each
+  // sprints at a 3/4 angle across the frame and glances back, keeping the
+  // panicked eyes and brows turned toward the lens.
+  const specs = [
+    { d: 12.5, s: 2.6, phase: 1.15, turn: 1.15 },
+    { d: 13.5, s: 6.9, phase: 2.45, turn: -1.25 },
+    { d: 14.5, s: 11.2, phase: 0.55, turn: 1.05 },
+  ];
+  for (const spec of specs) {
+    const spot = stageSpot(spec.d, spec.s);
+    const tree = stageTreeAt(spot.x, spot.z, {
+      phase: spec.phase,
+      lean: 0.5,
+      facing: yawTo(spot.x, spot.z, cam.x, cam.z) + spec.turn,
+    });
+    tree.glanceAt(cam.x, cam.z);
+    treeDustBurst(tree, 6);
+  }
+  warmParticles(8);
+}
+
+/* 2. HERO: the #1 gameplay frame. Avatar left with raised axe, runners ahead. */
+function stageHero() {
+  stageRng = makeRng(0x8a17e3);
+  beginStageWorld(20271128);
+  state = 'playing';
+  setScreens(null);
+  thirdPerson = true;
+  selectSlot(0);
+
+  const spawn = world.spawn;
+  const target = { x: SIZE / 2, z: SIZE / 2 };
+  player.yaw = Math.atan2(-(target.x - spawn.x), -(target.z - spawn.z));
+  player.pitch = -0.04;
+  const f = fwdOf(player.yaw);
+  const r = rightOf(player.yaw);
+  const center = { x: spawn.x + f.x * 10.0, z: spawn.z + f.z * 10.0 };
+  const ground = flattenStageClearing(center.x, center.z, 15, 18, player.yaw);
+  player.pos.y = ground + 0.02;
+  player.vel.set(f.x * 1.4, 0, f.z * 1.4);
+  player.bob = 1.3;
+
+  elapsed = 78;
+  stats.trees = 6;
+  stats.stones = 2;
+  stats.cooled = 3;
+  best = 420;
+  updateHud(true);
+
+  const eyeY = player.pos.y + EYE;
+  setStageCamera(
+    player.pos.x - f.x * 4.6 + r.x * 2.0,
+    eyeY + 0.85,
+    player.pos.z - f.z * 4.6 + r.z * 2.0,
+    player.pos.x + f.x * 6.5 + r.x * 1.6,
+    eyeY + 0.15,
+    player.pos.z + f.z * 6.5 + r.z * 1.6,
+  );
+  updateAvatar();
+
+  // rolling wooded hills close the horizon behind the runners
+  stageHills(player.pos.x, player.pos.z, player.yaw, {
+    base: ground - 1,
+    seed: 0x8a11,
+    mounds: [
+      { d: 21, l: -16, r: 11, h: 5 },
+      { d: 26, l: -2, r: 12, h: 6.5 },
+      { d: 23, l: 13, r: 10, h: 5.5 },
+      { d: 29, l: 25, r: 10, h: 4.5 },
+      { d: 24, l: -28, r: 9, h: 4 },
+      { d: 18, l: 30, r: 8, h: 4 },
+    ],
+  });
+  stageBackdrop(player.pos.x, player.pos.z, player.yaw, [
+    { d: 19, l: -16 }, { d: 22, l: -9 }, { d: 20, l: -3 }, { d: 25, l: -12 },
+    { d: 21, l: 6 }, { d: 26, l: 1 }, { d: 23, l: 12 }, { d: 28, l: 7 },
+    { d: 21, l: 19 }, { d: 25, l: 24 }, { d: 30, l: 17 }, { d: 27, l: -19 },
+    { d: 31, l: -6 }, { d: 29, l: 28 },
+  ]);
+
+  const cam = camera.position;
+  const specs = [
+    { d: 12.4, s: 0.6, phase: 1.1, turn: 1.15, lean: 0.47 },
+    { d: 13.8, s: 4.6, phase: 2.5, turn: -1.25, lean: 0.52 },
+    { d: 15.6, s: 8.8, phase: 0.6, turn: 1.05, lean: 0.44 },
+    { d: 19.5, s: 12.0, phase: 3.1, turn: -1.15, lean: 0.5 },
+    { d: 20.5, s: 3.4, phase: 1.85, turn: 1.2, lean: 0.48 },
+  ];
+  for (const spec of specs) {
+    const spot = stageSpot(spec.d, spec.s);
+    const tree = stageTreeAt(spot.x, spot.z, {
+      phase: spec.phase,
+      lean: spec.lean,
+      facing: yawTo(spot.x, spot.z, cam.x, cam.z) + spec.turn,
+    });
+    tree.glanceAt(cam.x, cam.z);
+    treeDustBurst(tree, 4);
+  }
+
+  // one furious water block mid-leap after panicked magma on the right, in
+  // front of the runners so the chase reads as the nearest story beat
+  const magSpot = stageSpot(10.0, 9.6);
+  const magX = magSpot.x;
+  const magZ = magSpot.z;
+  const magma = stageElementalAt(magX, magZ, 'magma', { phase: 0.55, lean: 0.18 });
+  const waterSpot = stageSpot(11.0, 8.2);
+  const water = stageElementalAt(waterSpot.x, waterSpot.z, 'water', { phase: 1.35, lean: 0.26 });
+  const faceCam = (x, z) => Math.atan2(camera.position.x - x, camera.position.z - z);
+  magma.faceYaw(faceCam(magma.group.position.x, magma.group.position.z));
+  water.faceYaw(faceCam(water.group.position.x, water.group.position.z));
+  particles.spawn({
+    position: new THREE.Vector3(magma.group.position.x, magma.group.position.y + 1.0, magma.group.position.z),
+    tile: 'steam', count: 6, speed: 0.9, life: 1.15, gravity: 1.2, size: 0.2, spread: 0.6, up: 1.5,
+  });
+  particles.spawn({
+    position: new THREE.Vector3(water.group.position.x, water.group.position.y + 1.2, water.group.position.z),
+    tile: 'steam', count: 4, speed: 1.0, life: 1.0, gravity: 1.0, size: 0.18, spread: 0.5, up: 1.6,
+  });
+  for (const [bx, bz] of [[magX + r.x * 1.8, magZ + r.z * 1.8], [magX - f.x * 1.8, magZ - f.z * 1.8]]) {
+    const p = placeBasaltBlock(bx, bz);
+    if (p) steamPuff(p.x, p.y, p.z, 5);
+  }
+  warmParticles(7);
+}
+
+/* 3. ELEMENTAL: close 3/4 on the water-vs-magma hunt by the vent. */
+function stageElemental() {
+  stageRng = makeRng(0x3f0a12);
+  beginStageWorld(20271128);
+  state = 'playing';
+  setScreens(null);
+  selectSlot(5);
+
+  elapsed = 34;
+  stats.trees = 2;
+  stats.cooled = 5;
+  best = 420;
+  updateHud(true);
+
+  // stage the hunt on a levelled meadow clearing: clean sight lines, no pit walls
+  const base = world.spawn;
+  const yaw = Math.atan2(-(SIZE / 2 - base.x), -(SIZE / 2 - base.z));
+  const f = fwdOf(yaw);
+  const r = rightOf(yaw);
+  const center = { x: base.x + f.x * 3.0, z: base.z + f.z * 3.0 };
+  const ground = flattenStageClearing(center.x, center.z, 10, 14, yaw);
+  const camX = center.x - f.x * 8.6 + r.x * 2.3;
+  const camZ = center.z - f.z * 8.6 + r.z * 2.3;
+  setStageCamera(camX, ground + 2.6, camZ, center.x + f.x * 0.8, ground + 1.2, center.z + f.z * 0.8);
+
+  const spawnElem = (along, side, element, phase, lean) => {
+    const x = center.x + f.x * along + r.x * side;
+    const z = center.z + f.z * along + r.z * side;
+    const e = stageElementalAt(x, z, element, { phase, lean });
+    e.faceYaw(Math.atan2(camX - x, camZ - z));
+    if (element === 'magma') {
+      particles.spawn({
+        position: new THREE.Vector3(x, e.group.position.y + 1.35, z),
+        tile: 'ember', count: 3, speed: 0.7, life: 0.75, gravity: 1.5, size: 0.1, spread: 0.6, up: 1.7,
+      });
+    } else {
+      steamPuff(x, e.group.position.y + 0.95, z, 4);
+    }
+    return e;
+  };
+
+  // magma flees toward the camera; the water is a half-hop behind each runner
+  spawnElem(-1.5, 1.4, 'magma', 0.5, 0.24);
+  spawnElem(0.4, 1.1, 'water', 1.45, 0.32);
+  spawnElem(-1.0, -1.6, 'magma', 2.25, 0.18);
+  spawnElem(0.9, -1.4, 'water', 0.75, 0.26);
+  spawnElem(2.6, 3.0, 'magma', 1.7, 0.22);
+
+  for (const [along, side] of [[-0.5, 3.3], [1.9, -3.1], [-2.7, -2.5]]) {
+    const p = placeBasaltBlock(center.x + f.x * along + r.x * side, center.z + f.z * along + r.z * side);
+    if (p) steamPuff(p.x, p.y + 0.15, p.z, 7);
+  }
+  steamPuff(center.x - f.x * 1.2 + r.x * 0.3, ground + 1.25, center.z - f.z * 1.2 + r.z * 0.3, 6);
+
+  // rolling ridges close the horizon behind the hunt
+  stageHills(center.x, center.z, yaw, {
+    base: ground - 1,
+    seed: 0x3f0b,
+    mounds: [
+      { d: 19, l: -16, r: 11, h: 5 },
+      { d: 23, l: -2, r: 12, h: 5.5 },
+      { d: 21, l: 12, r: 10, h: 5 },
+      { d: 27, l: 24, r: 10, h: 4.5 },
+    ],
+  });
+
+  // runners on the ridge behind the hunt
+  const treeSpecs = [
+    { along: 10.5, side: -6.2, phase: 1.2, lean: 0.47, turn: 1.1 },
+    { along: 12.2, side: 0.4, phase: 2.6, lean: 0.5, turn: -1.2 },
+    { along: 11.0, side: 6.4, phase: 0.7, lean: 0.45, turn: 1.05 },
+  ];
+  for (const spec of treeSpecs) {
+    const x = center.x + f.x * spec.along + r.x * spec.side;
+    const z = center.z + f.z * spec.along + r.z * spec.side;
+    const tree = stageTreeAt(x, z, {
+      phase: spec.phase,
+      lean: spec.lean,
+      facing: yawTo(x, z, camX, camZ) + spec.turn,
+    });
+    tree.glanceAt(camX, camZ);
+    treeDustBurst(tree, 3);
+  }
+  stageBackdrop(center.x, center.z, yaw, [
+    { d: 17, l: -15 }, { d: 24, l: 9 }, { d: 20, l: 21 }, { d: 26, l: -4 },
+    { d: 21, l: 16 }, { d: 23, l: -11 },
+  ]);
+  warmParticles(8);
+}
+
+/* 4. DEFEAT: the lose modal with an enraged cedar looming behind it. */
+function stageDefeat() {
+  stageRng = makeRng(0x0defea7);
+  beginStageWorld(20271128);
+
+  const spawn = world.spawn;
+  player.yaw = Math.atan2(-(SIZE / 2 - spawn.x), -(SIZE / 2 - spawn.z));
+  const f = fwdOf(player.yaw);
+  const r = rightOf(player.yaw);
+  const center = { x: spawn.x + f.x * 5.0, z: spawn.z + f.z * 5.0 };
+  const ground = flattenStageClearing(center.x, center.z, 9, 12, player.yaw);
+  player.pos.y = ground + 0.02;
+  const eyeY = ground + 2.2;
+
+  const camX = player.pos.x - f.x * 0.8;
+  const camZ = player.pos.z - f.z * 0.8;
+  setStageCamera(camX, eyeY, camZ, player.pos.x + f.x * 5.0, ground + 2.4, player.pos.z + f.z * 5.0);
+
+  const specs = [
+    { d: 7.6, l: 6.2, phase: 1.4, lean: 0.5, scale: 1.18 },
+    { d: 7.0, l: -6.2, phase: 2.9, lean: 0.48, scale: 1.08 },
+  ];
+  stageHills(center.x, center.z, player.yaw, {
+    base: ground - 1,
+    seed: 0x0def,
+    mounds: [
+      { d: 18, l: -12, r: 9, h: 4 },
+      { d: 21, l: 2, r: 10, h: 5 },
+      { d: 19, l: 14, r: 9, h: 4.5 },
+    ],
+  });
+  stageBackdrop(center.x, center.z, player.yaw, [{ d: 15, l: -9 }, { d: 18, l: 8 }, { d: 20, l: -2 }]);
+  for (const spec of specs) {
+    const x = player.pos.x + f.x * spec.d + r.x * spec.l;
+    const z = player.pos.z + f.z * spec.d + r.z * spec.l;
+    const tree = stageTreeAt(x, z, {
+      phase: spec.phase,
+      lean: spec.lean,
+      facing: yawTo(x, z, camX, camZ),
+      alert: 'angry',
+      enraged: true,
+    });
+    tree.group.scale.setScalar(spec.scale);
+    tree.glanceAt(camX, camZ);
+    enragedSparks(tree);
+    treeDustBurst(tree, 3);
+  }
+
+  stats.trees = 4;
+  stats.stones = 2;
+  stats.cooled = 2;
+  elapsed = 83;
+  state = 'playing';
+  endRun('THE FOREST GOT YOU!', 'Trampled by a furious cedar.');
+  warmParticles(6);
+}
+
+const STAGE_PRESETS = {
+  menu: stageMenu,
+  hero: stageHero,
+  elemental: stageElemental,
+  defeat: stageDefeat,
+};
+
+function stageShot(name) {
+  const preset = STAGE_PRESETS[name];
+  if (!preset) return false;
+  frozen = false;
+  stagedCamera = false;
+  stageTick = null;
+  particles.clear();
+  document.body.classList.add('shot');
+  preset();
+  frozen = true;
+  window.__stageName = name;
+  window.__shotReady = true;
+  window.dispatchEvent(new CustomEvent('timberrun:shot', { detail: { name } }));
+  return true;
+}
+
+window.__stageShot = async (name) => {
+  const ok = stageShot(name);
+  if (!ok) return false;
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return true;
+};
+
+window.__setFrozen = (value) => {
+  frozen = value !== false;
+  lastTime = performance.now();
+  return frozen;
+};
+
+window.__stagePresets = Object.keys(STAGE_PRESETS);
+window.__debugScene = { scene, camera, entities, world, THREE, player };
+
+const rawShot = new URLSearchParams(location.search).get('shot');
+if (rawShot) {
+  const aliases = { '01': 'menu', '02': 'hero', '03': 'elemental', '04': 'defeat' };
+  stageShot(aliases[rawShot] ?? rawShot);
+}
 
 requestAnimationFrame(frame);

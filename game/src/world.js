@@ -86,10 +86,11 @@ export class World {
   /* generation                                                          */
   /* ------------------------------------------------------------------ */
 
-  heightAt(x, z) {
+  /** Raw noise height, before the anti-pit pass below. */
+  rawHeightAt(x, z) {
     const s = this.seed;
     let h = 17 + fbm(x * 0.032, z * 0.032, s, 4) * 13;
-    h += (fbm(x * 0.11, z * 0.11, s + 91, 3) - 0.5) * 3.4;
+    h += (fbm(x * 0.075, z * 0.075, s + 91, 3) - 0.5) * 2.2;
 
     const dp = Math.hypot(x - POND.x, z - POND.z);
     h -= smoothstep(POND.r + 4, POND.r - 4, dp) * 7.5;
@@ -98,6 +99,22 @@ export class World {
     h -= smoothstep(LAVA.r + 3, LAVA.r - 2.5, dl) * 6.5;
 
     return clamp(Math.round(h), 4, HEIGHT - 12);
+  }
+
+  /**
+   * Terrain height with single-column spikes and sinkholes removed: a lone
+   * column may never stand above its highest neighbour or sink below its
+   * lowest one. Rounding high-frequency noise used to leave scattered 1x1 pits
+   * that read as a checkerboard of holes punched in the turf; clamped this way
+   * the meadow stays solid, continuous and walkable, with only real slopes.
+   */
+  heightAt(x, z) {
+    const h = this.rawHeightAt(x, z);
+    const n1 = this.rawHeightAt(x + 1, z);
+    const n2 = this.rawHeightAt(x - 1, z);
+    const n3 = this.rawHeightAt(x, z + 1);
+    const n4 = this.rawHeightAt(x, z - 1);
+    return clamp(h, Math.min(n1, n2, n3, n4), Math.max(n1, n2, n3, n4));
   }
 
   generate() {

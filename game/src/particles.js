@@ -13,6 +13,9 @@ export class Particles {
     }
     this.materials.steam = new THREE.MeshBasicMaterial({ color: 0xf2fbff, transparent: true, opacity: 0.82 });
     this.materials.spark = new THREE.MeshBasicMaterial({ color: 0xffd166 });
+    this.materials.ember = new THREE.MeshBasicMaterial({ color: 0xff7a1e });
+    this.materials.crimson = new THREE.MeshBasicMaterial({ color: 0xff352b });
+    this.rng = Math.random;
 
     this.pool = [];
     for (let i = 0; i < poolSize; i++) {
@@ -33,18 +36,18 @@ export class Particles {
       p.mesh.material = mat;
       p.mesh.visible = true;
       p.mesh.position.set(
-        position.x + (Math.random() - 0.5) * spread,
-        position.y + (Math.random() - 0.5) * spread,
-        position.z + (Math.random() - 0.5) * spread,
+        position.x + (this.rng() - 0.5) * spread,
+        position.y + (this.rng() - 0.5) * spread,
+        position.z + (this.rng() - 0.5) * spread,
       );
-      p.vel.set((Math.random() - 0.5) * speed, Math.random() * speed * up + 1.2, (Math.random() - 0.5) * speed);
-      p.maxLife = life * (0.65 + Math.random() * 0.7);
+      p.vel.set((this.rng() - 0.5) * speed, this.rng() * speed * up + 1.2, (this.rng() - 0.5) * speed);
+      p.maxLife = life * (0.65 + this.rng() * 0.7);
       p.life = p.maxLife;
-      p.size = size * (0.7 + Math.random() * 0.8);
+      p.size = size * (0.7 + this.rng() * 0.8);
       p.gravity = gravity;
-      p.spin = (Math.random() - 0.5) * 12;
+      p.spin = (this.rng() - 0.5) * 12;
       p.mesh.scale.setScalar(p.size);
-      p.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      p.mesh.rotation.set(this.rng() * 3, this.rng() * 3, this.rng() * 3);
     }
   }
 
