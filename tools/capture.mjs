@@ -254,6 +254,26 @@ async function main() {
       external: requests.filter((u) => !u.startsWith(BASE) && !/^(data|blob|about):/.test(u)),
     };
 
+    // normal gameplay must actually start: click Play, settle, and check the
+    // player is standing on island blocks rather than falling through the void
+    const playResult = await cdp.send('Runtime.evaluate', {
+      expression: `(async () => {
+        document.getElementById('btn-play').click();
+        await new Promise((r) => setTimeout(r, 1400));
+        const { player, world } = window.__debugScene;
+        const x = Math.floor(player.pos.x), z = Math.floor(player.pos.z);
+        let groundBelow = false;
+        for (let y = Math.floor(player.pos.y) - 1; y >= 0; y--) {
+          if (world.isSolid(x, y, z)) { groundBelow = true; break; }
+        }
+        return { y: +player.pos.y.toFixed(2), health: player.health, groundBelow };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const spawn = playResult.result?.value ?? null;
+    normal.spawn = spawn;
+
     // exercise the programmatic staging API on the freshly booted page
     const apiResult = await cdp.send('Runtime.evaluate', {
       expression: `(async () => {
@@ -272,6 +292,7 @@ async function main() {
     console.log(JSON.stringify({ presets: report, normal, api }, null, 2));
     const failed = report.some((r) => r.errors.length || r.external.length) ||
       normal.errors.length || normal.external.length || !normal.menuVisible || !normal.hudHidden ||
+      !spawn || !spawn.groundBelow || spawn.y < 5 ||
       !api || api.staged !== true || api.on !== true || api.off !== false;
     if (failed) process.exitCode = 1;
   } finally {

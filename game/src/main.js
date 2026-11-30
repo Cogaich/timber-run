@@ -29,6 +29,8 @@ const dom = {
   hotbar: $('hotbar'),
   itemName: $('item-name'),
   statTime: $('stat-time'),
+  statScore: $('stat-score'),
+  statWood: $('stat-wood'),
   statTrees: $('stat-trees'),
   statCooled: $('stat-cooled'),
   statBest: $('stat-best'),
@@ -53,21 +55,73 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-const SKY = 0x8ecfe6;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 42, 118);
 
-const camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.05, 240);
+const camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.05, 1200);
 scene.add(camera);
 
-scene.add(new THREE.HemisphereLight(0xd6efff, 0x466b3a, 1.15));
-const sun = new THREE.DirectionalLight(0xfff2cf, 1.65);
-sun.position.set(30, 62, 18);
+// warm sunset sky dome with depth
+const skyGeo = new THREE.SphereGeometry(480, 40, 20);
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: {
+    topColor: { value: new THREE.Color(0x5b4a9e) },
+    midColor: { value: new THREE.Color(0xd9738f) },
+    botColor: { value: new THREE.Color(0xffb066) },
+    sunDir: { value: new THREE.Vector3(0.55, 0.22, -0.8).normalize() },
+  },
+  vertexShader: 'varying vec3 vW; void main(){ vW = (modelMatrix * vec4(position,1.0)).xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'varying vec3 vW; uniform vec3 topColor; uniform vec3 midColor; uniform vec3 botColor; uniform vec3 sunDir; void main(){ vec3 d = normalize(vW); float h = clamp(d.y*0.5+0.5,0.0,1.0); vec3 col = mix(botColor, midColor, smoothstep(0.0,0.45,h)); col = mix(col, topColor, smoothstep(0.45,1.0,h)); float sun = pow(max(dot(d,sunDir),0.0), 64.0); col += vec3(1.0,0.7,0.4)*sun*0.9; float glow = pow(max(dot(d,sunDir),0.0), 6.0); col += vec3(1.0,0.55,0.3)*glow*0.25; gl_FragColor = vec4(col,1.0); }',
+});
+const skyDome = new THREE.Mesh(skyGeo, skyMat);
+skyDome.renderOrder = -10;
+scene.add(skyDome);
+
+scene.fog = new THREE.Fog(0xe8a07a, 28, 150);
+
+scene.add(new THREE.HemisphereLight(0xffc8a0, 0x3a2a1a, 0.85));
+const sun = new THREE.DirectionalLight(0xffd29a, 1.7);
+sun.position.set(40, 26, -30);
 scene.add(sun);
-const fill = new THREE.DirectionalLight(0xbcd9ff, 0.35);
-fill.position.set(-24, 20, -30);
+const fill = new THREE.DirectionalLight(0x8fb8ff, 0.4);
+fill.position.set(-24, 20, 30);
 scene.add(fill);
+
+// sun disc sprite
+const sunCanvas = document.createElement('canvas'); sunCanvas.width = 128; sunCanvas.height = 128;
+const sctx = sunCanvas.getContext('2d');
+const grad = sctx.createRadialGradient(64,64,0,64,64,64);
+grad.addColorStop(0,'rgba(255,240,200,1)'); grad.addColorStop(0.3,'rgba(255,180,90,0.9)'); grad.addColorStop(1,'rgba(255,120,60,0)');
+sctx.fillStyle = grad; sctx.fillRect(0,0,128,128);
+const sunTex = new THREE.CanvasTexture(sunCanvas);
+const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: sunTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+sunSprite.position.copy(skyMat.uniforms.sunDir.value.clone().multiplyScalar(380));
+sunSprite.scale.setScalar(54);
+sunSprite.renderOrder = -5;
+scene.add(sunSprite);
+
+// soft clouds
+const cloudCanvas = document.createElement('canvas'); cloudCanvas.width = 256; cloudCanvas.height = 128;
+const cctx = cloudCanvas.getContext('2d');
+for (let i=0;i<6;i++){
+  const x = 40 + Math.random()*180;
+  const y = 40 + Math.random()*50;
+  const r = 30 + Math.random()*30;
+  const g = cctx.createRadialGradient(x,y,0,x,y,r);
+  g.addColorStop(0,'rgba(255,240,230,0.7)'); g.addColorStop(1,'rgba(255,240,230,0)');
+  cctx.fillStyle = g; cctx.beginPath(); cctx.arc(x,y,r,0,Math.PI*2); cctx.fill();
+}
+const cloudTex = new THREE.CanvasTexture(cloudCanvas);
+for (let i=0;i<5;i++){
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTex, transparent: true, opacity: 0.55, depthWrite: false }));
+  const ang = Math.random()*Math.PI*2;
+  const rad = 120 + Math.random()*180;
+  sp.position.set(Math.cos(ang)*rad, 60 + Math.random()*30, Math.sin(ang)*rad);
+  sp.scale.set(180 + Math.random()*120, 90 + Math.random()*60, 1);
+  sp.renderOrder = -4;
+  scene.add(sp);
+}
 
 const textures = buildTextures(1337);
 const atlas = textures.atlas;
@@ -334,9 +388,22 @@ let stageTick = null;
 let frozen = false;
 let stagedCamera = false;
 let best = 0;
+let reachedEmber = false;
+let boss = null;
+let bossSpawned = false;
+let bossDefeated = false;
+let bossTimer = 0;
 try { best = Number(localStorage.getItem('timberrun.best')) || 0; } catch { best = 0; }
 
 const stats = { trees: 0, stones: 0, cooled: 0 };
+const badges = new Set();
+function awardBadge(name) {
+  if (badges.has(name)) return;
+  badges.add(name);
+  showToast(`Badge unlocked: ${name}`);
+  const slot = document.getElementById('badge-slot');
+  if (slot) { slot.classList.remove('hidden'); slot.textContent = name; }
+}
 const entities = [];
 const keys = {};
 const highlight = new THREE.LineSegments(
@@ -433,6 +500,12 @@ function placeCreatures() {
     stone.place(world);
     entities.push(stone);
   }
+  // living water/magma blocks wander the main island
+  for (const [x, z, el] of [[28, 34, 'water'], [41, 28, 'magma'], [33, 30, 'water'], [44, 30, 'magma']]) {
+    const e = new ElementalBlock(scene, tiles, x, z, el);
+    e.place(world);
+    entities.push(e);
+  }
 }
 
 function findSurfaceSpot(x, z) {
@@ -491,6 +564,9 @@ function resetPlayer() {
 }
 
 function resetRunStats() {
+  reachedEmber = false;
+  if (boss) { boss.alive = false; if (boss.group) { boss.group.visible = false; scene.remove(boss.group); } }
+  boss = null; bossSpawned = false; bossDefeated = false; bossTimer = 0;
   elapsed = 0;
   stats.trees = 0;
   stats.stones = 0;
@@ -575,9 +651,37 @@ function endRun(title, reason) {
 function winStory() {
   state = 'victory';
   recordBest();
+  showToast('The Grove\'s Heart is Yours!');
   setScreens('victory');
   dom.hud.classList.add('hidden');
   if (document.pointerLockElement) document.exitPointerLock();
+}
+
+function spawnBoss() {
+  if (boss || bossSpawned) return;
+  bossSpawned = true;
+  const x = 24;
+  const z = 38;
+  const t = new LivingTree(scene, tiles, x, z);
+  t.place(world);
+  t.group.scale.setScalar(2.4);
+  t.hp = 450;
+  t.radius = 1.9;
+  t.centerY = 3.6;
+  t.state = 'rooted';
+  t.setEnraged(true);
+  entities.push(t);
+  boss = t;
+  bossTimer = 2.5;
+  showToast('The Grove Guardian awakens!');
+}
+
+function onBossKilled() {
+  bossDefeated = true;
+  boss = null;
+  awardBadge('Boss Defeated');
+  showToast('The Guardian falls! +500');
+  setTimeout(() => { if (state === 'playing') winStory(); }, 900);
 }
 
 function hurt(amount, reason = 'The grove got you!') {
@@ -593,8 +697,8 @@ function hurt(amount, reason = 'The grove got you!') {
 
 const QUESTS = [
   { id: 'chop', label: 'Chop down 3 living trees', hint: 'Hold the axe and left-click a runner.', goal: 3, progress: () => stats.trees },
-  { id: 'cool', label: 'Cool 2 magma blocks with water', hint: 'Pick Water Block and right-click beside magma.', goal: 2, progress: () => stats.cooled },
-  { id: 'survive', label: 'Survive for 90 seconds', hint: 'The grove gets angrier the longer you stay.', goal: 90, progress: () => Math.floor(elapsed) },
+  { id: 'cool', label: 'Cool 2 magma blocks with water', hint: 'Place Water Block beside magma.', goal: 2, progress: () => stats.cooled },
+  { id: 'reach', label: 'Reach the Ember Isle', hint: 'Bridge or jump across the void to the far island.', goal: 1, progress: () => reachedEmber ? 1 : 0 },
 ];
 
 function renderQuests() {
@@ -610,7 +714,10 @@ function renderQuests() {
     li.innerHTML = `<span class="tick">${done ? '✓' : '•'}</span><span><b>${quest.label}</b><em>${done ? 'done' : `${value} / ${quest.goal} — ${quest.hint}`}</em></span>`;
     dom.questList.appendChild(li);
   }
-  if (allDone && state === 'playing') winStory();
+  if (allDone && state === 'playing') {
+    if (mode === 'story' && !bossSpawned) spawnBoss();
+    else if (mode === 'story' && bossDefeated) { awardBadge('Boss Defeated'); winStory(); }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -790,9 +897,20 @@ function updatePlayer(dt) {
     if (player.onGround && player.vel.y < 0) player.vel.y = 0;
   }
 
-  if (player.pos.y < -12) {
-    endRun('A LONG WAY DOWN', 'You stepped off the edge of the grove.');
+  if (player.pos.y < 2) {
+    player.health = Math.max(0, player.health - 2);
+    hurtFlash = 1;
+    dom.hurt.style.opacity = '0.9';
+    if (player.health <= 0) { endRun('THE SKY SWALLOWED YOU', 'You fell into the void.'); return; }
+    showToast('The void takes a heart — respawned');
+    resetPlayer();
     return;
+  }
+
+  if (!reachedEmber && Math.hypot(player.pos.x - 47, player.pos.z - 16) < 6.5) {
+    reachedEmber = true;
+    showToast('Reached the Ember Isle!');
+    if (mode === 'story') renderQuests();
   }
 
   player.hurtCooldown = Math.max(0, player.hurtCooldown - dt);
@@ -848,6 +966,7 @@ function enrageNearby(source, radius) {
 
 function onTreeKilled(tree) {
   stats.trees += 1;
+  if (stats.trees === 1) awardBadge('First Tree Fled');
   SLOTS[2].count += 4;
   refreshHotbar();
   hitParticles(tree.center(), 'logSide');
@@ -882,7 +1001,8 @@ function usePrimary() {
     const dead = entity.hit(damage);
     if (entity.kind === 'tree') enrageNearby(entity, 11);
     if (dead) {
-      if (entity.kind === 'tree') onTreeKilled(entity);
+      if (entity === boss) onBossKilled();
+      else if (entity.kind === 'tree') onTreeKilled(entity);
       else onStoneKilled(entity);
     } else {
       showToast(strong ? 'It staggers and turns on you!' : `Use the ${entity.kind === 'tree' ? 'axe' : 'pick'} to break it`);
@@ -918,6 +1038,7 @@ function coolAt(x, y, z) {
   if (world.get(x, y, z) !== BLOCK.MAGMA) return false;
   world.edit(x, y, z, BLOCK.BASALT);
   stats.cooled += 1;
+  if (stats.cooled === 1) awardBadge('First Magma Cooled');
   const p = new THREE.Vector3(x + 0.5, y + 0.6, z + 0.5);
   particles.spawn({ position: p, tile: 'steam', count: 14, speed: 2.6, life: 1.1, size: 0.2, gravity: 2 });
   particles.spawn({ position: p, tile: 'basalt', count: 5, speed: 2, life: 0.6, size: 0.12 });
@@ -1043,6 +1164,16 @@ function emitElementMotion(element, dt) {
 /* ------------------------------------------------------------------ */
 
 function worldPulse(dt) {
+  if (boss && boss.alive) {
+    bossTimer -= dt;
+    if (bossTimer <= 0 && boss.state !== 'charge') {
+      boss.state = 'charge';
+      boss.chargeLeft = 2.4;
+      boss.showAlert('angry');
+      showToast('The Guardian charges!');
+      bossTimer = 7;
+    }
+  }
   // steam and sparks from the pool wake up any magma the player has not cooled
   coolTimer -= dt;
   if (coolTimer <= 0) {
@@ -1154,7 +1285,11 @@ function updateMenuCamera(dt) {
 /* ------------------------------------------------------------------ */
 
 function updateHud(force = false) {
+  if (elapsed >= 60) awardBadge('Survived 60s');
+  if (elapsed >= 120) awardBadge('Survived 120s');
   dom.statTime.textContent = formatTime(elapsed);
+  dom.statScore.textContent = String(currentScore());
+  dom.statWood.textContent = String(SLOTS[2].count);
   dom.statTrees.textContent = String(stats.trees);
   dom.statCooled.textContent = String(stats.cooled);
   dom.statBest.textContent = String(Math.max(best, currentScore()));
@@ -1505,7 +1640,7 @@ function flattenStageClearing(cx, cz, halfW, halfD, yaw) {
   return top + 1;
 }
 
-/* 1. MENU: the live grove framed on three sprinting trees, menu UI on top. */
+/* 1. MENU: drone/top-down cover over the floating islands. */
 function stageMenu() {
   stageRng = makeRng(0x4d3e17);
   beginStageWorld(20271128);
@@ -1513,53 +1648,29 @@ function stageMenu() {
   setScreens('menu');
   dom.hud.classList.add('hidden');
 
-  const spawn = world.spawn;
-  const yaw = Math.atan2(-(SIZE / 2 - spawn.x), -(SIZE / 2 - spawn.z));
-  const f = fwdOf(yaw);
-  const r = rightOf(yaw);
-  const center = { x: spawn.x + f.x * 5.0, z: spawn.z + f.z * 5.0 };
-  const ground = flattenStageClearing(center.x, center.z, 10, 14, yaw);
-  const cam = { x: center.x - f.x * 10.5, y: ground + 2.15, z: center.z - f.z * 10.5 };
-  setStageCamera(cam.x, cam.y, cam.z, center.x + f.x * 1.4 + r.x * 1.1, ground + 1.35, center.z + f.z * 1.4 + r.z * 1.1);
+  const cx = SIZE / 2;
+  const cz = SIZE / 2;
+  if (scene.fog) scene.fog.far = 300;
+  setStageCamera(cx + 20, 62, cz + 32, cx - 2, 18, cz - 2);
 
-  stageHills(center.x, center.z, yaw, {
-    base: ground - 1,
-    seed: 0x51c3,
-    mounds: [
-      { d: 20, l: -18, r: 11, h: 5 },
-      { d: 25, l: -3, r: 12, h: 6 },
-      { d: 22, l: 13, r: 11, h: 5.5 },
-      { d: 29, l: 26, r: 10, h: 4.5 },
-      { d: 18, l: 31, r: 9, h: 4 },
-    ],
-  });
-  stageBackdrop(center.x, center.z, yaw, [
-    { d: 18, l: -13 }, { d: 24, l: -4 }, { d: 20, l: 13 },
-    { d: 28, l: 5 }, { d: 26, l: 20 }, { d: 22, l: 27 },
-  ]);
-
-  // Runners are placed in camera space so their spacing reads on screen: each
-  // sprints at a 3/4 angle across the frame and glances back, keeping the
-  // panicked eyes and brows turned toward the lens.
-  const specs = [
-    { d: 12.5, s: 2.6, phase: 1.15, turn: 1.15 },
-    { d: 13.5, s: 6.9, phase: 2.45, turn: -1.25 },
-    { d: 14.5, s: 11.2, phase: 0.55, turn: 1.05 },
-  ];
-  for (const spec of specs) {
-    const spot = stageSpot(spec.d, spec.s);
-    const tree = stageTreeAt(spot.x, spot.z, {
-      phase: spec.phase,
-      lean: 0.5,
-      facing: yawTo(spot.x, spot.z, cam.x, cam.z) + spec.turn,
-    });
-    tree.glanceAt(cam.x, cam.z);
-    treeDustBurst(tree, 6);
+  // place runners on the main island
+  const main = world.islands[0];
+  const sites = world.treeSites.slice(0, 4);
+  for (const site of sites) {
+    const tree = stageTreeAt(site.x + 0.5, site.z + 0.5, { phase: 1.1, lean: 0.5, facing: Math.random() * 6, alert: 'bang' });
+    tree.glanceAt(cx, cz);
+    treeDustBurst(tree, 4);
+  }
+  // elementals on main island magma/water
+  for (const spot of world.magmaSpots.slice(0, 2)) {
+    const e = stageElementalAt(spot.x + 0.5, spot.z + 0.5, 'magma', { phase: 0.6, lean: 0.18 });
+    e.faceYaw(Math.atan2(cx - e.group.position.x, cz - e.group.position.z));
   }
   warmParticles(8);
+  return;
 }
 
-/* 2. HERO: the #1 gameplay frame. Avatar left with raised axe, runners ahead. */
+/* 2. HERO: third-person avatar with axe, wide view over the living islands. */
 function stageHero() {
   stageRng = makeRng(0x8a17e3);
   beginStageWorld(20271128);
@@ -1569,16 +1680,13 @@ function stageHero() {
   selectSlot(0);
 
   const spawn = world.spawn;
-  const target = { x: SIZE / 2, z: SIZE / 2 };
-  player.yaw = Math.atan2(-(target.x - spawn.x), -(target.z - spawn.z));
-  player.pitch = -0.04;
+  player.pos.set(spawn.x, spawn.y + 0.02, spawn.z);
+  player.yaw = Math.atan2(-(SIZE / 2 - spawn.x), -(SIZE / 2 - spawn.z));
+  player.pitch = -0.06;
+  player.vel.set(0, 0, 0);
+  player.bob = 1.3;
   const f = fwdOf(player.yaw);
   const r = rightOf(player.yaw);
-  const center = { x: spawn.x + f.x * 10.0, z: spawn.z + f.z * 10.0 };
-  const ground = flattenStageClearing(center.x, center.z, 15, 18, player.yaw);
-  player.pos.y = ground + 0.02;
-  player.vel.set(f.x * 1.4, 0, f.z * 1.4);
-  player.bob = 1.3;
 
   elapsed = 78;
   stats.trees = 6;
@@ -1587,83 +1695,50 @@ function stageHero() {
   best = 420;
   updateHud(true);
 
-  const eyeY = player.pos.y + EYE;
+  const camX = player.pos.x - f.x * 8.5 + r.x * 3.2;
+  const camZ = player.pos.z - f.z * 8.5 + r.z * 3.2;
   setStageCamera(
-    player.pos.x - f.x * 4.6 + r.x * 2.0,
-    eyeY + 0.85,
-    player.pos.z - f.z * 4.6 + r.z * 2.0,
-    player.pos.x + f.x * 6.5 + r.x * 1.6,
-    eyeY + 0.15,
-    player.pos.z + f.z * 6.5 + r.z * 1.6,
+    camX,
+    player.pos.y + 5.2,
+    camZ,
+    player.pos.x + f.x * 7.0,
+    player.pos.y + 1.0,
+    player.pos.z + f.z * 7.0,
   );
   updateAvatar();
 
-  // rolling wooded hills close the horizon behind the runners
-  stageHills(player.pos.x, player.pos.z, player.yaw, {
-    base: ground - 1,
-    seed: 0x8a11,
-    mounds: [
-      { d: 21, l: -16, r: 11, h: 5 },
-      { d: 26, l: -2, r: 12, h: 6.5 },
-      { d: 23, l: 13, r: 10, h: 5.5 },
-      { d: 29, l: 25, r: 10, h: 4.5 },
-      { d: 24, l: -28, r: 9, h: 4 },
-      { d: 18, l: 30, r: 8, h: 4 },
-    ],
-  });
-  stageBackdrop(player.pos.x, player.pos.z, player.yaw, [
-    { d: 19, l: -16 }, { d: 22, l: -9 }, { d: 20, l: -3 }, { d: 25, l: -12 },
-    { d: 21, l: 6 }, { d: 26, l: 1 }, { d: 23, l: 12 }, { d: 28, l: 7 },
-    { d: 21, l: 19 }, { d: 25, l: 24 }, { d: 30, l: 17 }, { d: 27, l: -19 },
-    { d: 31, l: -6 }, { d: 29, l: 28 },
-  ]);
-
-  const cam = camera.position;
+  // runners ahead of the avatar, all standing on real island turf
   const specs = [
-    { d: 12.4, s: 0.6, phase: 1.1, turn: 1.15, lean: 0.47 },
-    { d: 13.8, s: 4.6, phase: 2.5, turn: -1.25, lean: 0.52 },
-    { d: 15.6, s: 8.8, phase: 0.6, turn: 1.05, lean: 0.44 },
-    { d: 19.5, s: 12.0, phase: 3.1, turn: -1.15, lean: 0.5 },
-    { d: 20.5, s: 3.4, phase: 1.85, turn: 1.2, lean: 0.48 },
+    { d: 5.5, s: -2.2, phase: 1.1, turn: 1.15 },
+    { d: 6.5, s: 1.8, phase: 2.5, turn: -1.25 },
+    { d: 8.5, s: -0.5, phase: 0.6, turn: 1.05 },
+    { d: 9.0, s: 3.4, phase: 3.1, turn: -1.15 },
   ];
   for (const spec of specs) {
-    const spot = stageSpot(spec.d, spec.s);
-    const tree = stageTreeAt(spot.x, spot.z, {
+    const x = player.pos.x + f.x * spec.d + r.x * spec.s;
+    const z = player.pos.z + f.z * spec.d + r.z * spec.s;
+    if (!Number.isFinite(world.surfaceY(x, z))) continue;
+    const tree = stageTreeAt(x, z, {
       phase: spec.phase,
-      lean: spec.lean,
-      facing: yawTo(spot.x, spot.z, cam.x, cam.z) + spec.turn,
+      lean: 0.48,
+      facing: yawTo(x, z, camX, camZ) + spec.turn,
     });
-    tree.glanceAt(cam.x, cam.z);
+    tree.glanceAt(camX, camZ);
     treeDustBurst(tree, 4);
   }
 
-  // one furious water block mid-leap after panicked magma on the right, in
-  // front of the runners so the chase reads as the nearest story beat
-  const magSpot = stageSpot(10.0, 9.6);
-  const magX = magSpot.x;
-  const magZ = magSpot.z;
-  const magma = stageElementalAt(magX, magZ, 'magma', { phase: 0.55, lean: 0.18 });
-  const waterSpot = stageSpot(11.0, 8.2);
-  const water = stageElementalAt(waterSpot.x, waterSpot.z, 'water', { phase: 1.35, lean: 0.26 });
-  const faceCam = (x, z) => Math.atan2(camera.position.x - x, camera.position.z - z);
-  magma.faceYaw(faceCam(magma.group.position.x, magma.group.position.z));
-  water.faceYaw(faceCam(water.group.position.x, water.group.position.z));
-  particles.spawn({
-    position: new THREE.Vector3(magma.group.position.x, magma.group.position.y + 1.0, magma.group.position.z),
-    tile: 'steam', count: 6, speed: 0.9, life: 1.15, gravity: 1.2, size: 0.2, spread: 0.6, up: 1.5,
-  });
-  particles.spawn({
-    position: new THREE.Vector3(water.group.position.x, water.group.position.y + 1.2, water.group.position.z),
-    tile: 'steam', count: 4, speed: 1.0, life: 1.0, gravity: 1.0, size: 0.18, spread: 0.5, up: 1.6,
-  });
-  for (const [bx, bz] of [[magX + r.x * 1.8, magZ + r.z * 1.8], [magX - f.x * 1.8, magZ - f.z * 1.8]]) {
-    const p = placeBasaltBlock(bx, bz);
-    if (p) steamPuff(p.x, p.y, p.z, 5);
+  // the elemental chase on the pond side
+  for (const [x, z, el] of [[25, 35, 'water'], [40, 29, 'magma'], [27, 36, 'water']]) {
+    if (!Number.isFinite(world.surfaceY(x, z))) continue;
+    const e = stageElementalAt(x, z, el, { phase: 0.9, lean: 0.2 });
+    e.faceYaw(Math.atan2(camX - x, camZ - z));
   }
-  warmParticles(7);
+  const p = placeBasaltBlock(34, 30);
+  if (p) steamPuff(p.x, p.y, p.z, 5);
+  warmParticles(8);
 }
 
-/* 3. ELEMENTAL: close 3/4 on the water-vs-magma hunt by the vent. */
+/* 3. ELEMENTAL: close 3/4 on water hunting magma over the island edge. */
 function stageElemental() {
   stageRng = makeRng(0x3f0a12);
   beginStageWorld(20271128);
@@ -1677,23 +1752,25 @@ function stageElemental() {
   best = 420;
   updateHud(true);
 
-  // stage the hunt on a levelled meadow clearing: clean sight lines, no pit walls
   const base = world.spawn;
-  const yaw = Math.atan2(-(SIZE / 2 - base.x), -(SIZE / 2 - base.z));
-  const f = fwdOf(yaw);
-  const r = rightOf(yaw);
-  const center = { x: base.x + f.x * 3.0, z: base.z + f.z * 3.0 };
-  const ground = flattenStageClearing(center.x, center.z, 10, 14, yaw);
-  const camX = center.x - f.x * 8.6 + r.x * 2.3;
-  const camZ = center.z - f.z * 8.6 + r.z * 2.3;
-  setStageCamera(camX, ground + 2.6, camZ, center.x + f.x * 0.8, ground + 1.2, center.z + f.z * 0.8);
+  const camX = base.x - 8.5;
+  const camZ = base.z + 9.5;
+  setStageCamera(camX, base.y + 3.4, camZ, base.x + 2.0, base.y + 0.6, base.z - 1.0);
 
-  const spawnElem = (along, side, element, phase, lean) => {
-    const x = center.x + f.x * along + r.x * side;
-    const z = center.z + f.z * along + r.z * side;
-    const e = stageElementalAt(x, z, element, { phase, lean });
+  const spots = [
+    [-1.5, 1.4, 'magma', 0.5, 0.24],
+    [-0.6, 1.1, 'water', 1.45, 0.32],
+    [0.6, -1.6, 'magma', 2.25, 0.18],
+    [1.3, -1.2, 'water', 0.75, 0.26],
+    [2.4, 2.2, 'magma', 1.7, 0.22],
+  ];
+  for (const [dx, dz, el, phase, lean] of spots) {
+    const x = base.x + dx;
+    const z = base.z + dz;
+    if (!Number.isFinite(world.surfaceY(x, z))) continue;
+    const e = stageElementalAt(x, z, el, { phase, lean });
     e.faceYaw(Math.atan2(camX - x, camZ - z));
-    if (element === 'magma') {
+    if (el === 'magma') {
       particles.spawn({
         position: new THREE.Vector3(x, e.group.position.y + 1.35, z),
         tile: 'ember', count: 3, speed: 0.7, life: 0.75, gravity: 1.5, size: 0.1, spread: 0.6, up: 1.7,
@@ -1701,101 +1778,52 @@ function stageElemental() {
     } else {
       steamPuff(x, e.group.position.y + 0.95, z, 4);
     }
-    return e;
-  };
+  }
 
-  // magma flees toward the camera; the water is a half-hop behind each runner
-  spawnElem(-1.5, 1.4, 'magma', 0.5, 0.24);
-  spawnElem(0.4, 1.1, 'water', 1.45, 0.32);
-  spawnElem(-1.0, -1.6, 'magma', 2.25, 0.18);
-  spawnElem(0.9, -1.4, 'water', 0.75, 0.26);
-  spawnElem(2.6, 3.0, 'magma', 1.7, 0.22);
-
-  for (const [along, side] of [[-0.5, 3.3], [1.9, -3.1], [-2.7, -2.5]]) {
-    const p = placeBasaltBlock(center.x + f.x * along + r.x * side, center.z + f.z * along + r.z * side);
+  for (const [x, z] of [[base.x - 2, base.z + 3], [base.x + 3, base.z - 2], [base.x - 3, base.z - 1]]) {
+    const p = placeBasaltBlock(x, z);
     if (p) steamPuff(p.x, p.y + 0.15, p.z, 7);
   }
-  steamPuff(center.x - f.x * 1.2 + r.x * 0.3, ground + 1.25, center.z - f.z * 1.2 + r.z * 0.3, 6);
 
-  // rolling ridges close the horizon behind the hunt
-  stageHills(center.x, center.z, yaw, {
-    base: ground - 1,
-    seed: 0x3f0b,
-    mounds: [
-      { d: 19, l: -16, r: 11, h: 5 },
-      { d: 23, l: -2, r: 12, h: 5.5 },
-      { d: 21, l: 12, r: 10, h: 5 },
-      { d: 27, l: 24, r: 10, h: 4.5 },
-    ],
-  });
-
-  // runners on the ridge behind the hunt
-  const treeSpecs = [
-    { along: 10.5, side: -6.2, phase: 1.2, lean: 0.47, turn: 1.1 },
-    { along: 12.2, side: 0.4, phase: 2.6, lean: 0.5, turn: -1.2 },
-    { along: 11.0, side: 6.4, phase: 0.7, lean: 0.45, turn: 1.05 },
-  ];
-  for (const spec of treeSpecs) {
-    const x = center.x + f.x * spec.along + r.x * spec.side;
-    const z = center.z + f.z * spec.along + r.z * spec.side;
-    const tree = stageTreeAt(x, z, {
-      phase: spec.phase,
-      lean: spec.lean,
-      facing: yawTo(x, z, camX, camZ) + spec.turn,
-    });
+  // runners on the surviving grove behind the hunt
+  for (const [dx, dz, phase, turn] of [[-5, 4, 1.2, 1.1], [4, 5, 2.6, -1.2], [6, 2, 0.7, 1.05]]) {
+    const x = base.x + dx;
+    const z = base.z + dz;
+    if (!Number.isFinite(world.surfaceY(x, z))) continue;
+    const tree = stageTreeAt(x, z, { phase, lean: 0.46, facing: yawTo(x, z, camX, camZ) + turn });
     tree.glanceAt(camX, camZ);
     treeDustBurst(tree, 3);
   }
-  stageBackdrop(center.x, center.z, yaw, [
-    { d: 17, l: -15 }, { d: 24, l: 9 }, { d: 20, l: 21 }, { d: 26, l: -4 },
-    { d: 21, l: 16 }, { d: 23, l: -11 },
-  ]);
   warmParticles(8);
 }
 
-/* 4. DEFEAT: the lose modal with an enraged cedar looming behind it. */
+/* 4. DEFEAT: the lose modal with enraged cedars looming over the island. */
 function stageDefeat() {
   stageRng = makeRng(0x0defea7);
   beginStageWorld(20271128);
 
   const spawn = world.spawn;
+  player.pos.set(spawn.x, spawn.y + 0.02, spawn.z);
   player.yaw = Math.atan2(-(SIZE / 2 - spawn.x), -(SIZE / 2 - spawn.z));
   const f = fwdOf(player.yaw);
   const r = rightOf(player.yaw);
-  const center = { x: spawn.x + f.x * 5.0, z: spawn.z + f.z * 5.0 };
-  const ground = flattenStageClearing(center.x, center.z, 9, 12, player.yaw);
-  player.pos.y = ground + 0.02;
-  const eyeY = ground + 2.2;
 
-  const camX = player.pos.x - f.x * 0.8;
-  const camZ = player.pos.z - f.z * 0.8;
-  setStageCamera(camX, eyeY, camZ, player.pos.x + f.x * 5.0, ground + 2.4, player.pos.z + f.z * 5.0);
+  const camX = player.pos.x - f.x * 1.2;
+  const camZ = player.pos.z - f.z * 1.2;
+  setStageCamera(camX, player.pos.y + 3.2, camZ, player.pos.x + f.x * 5.0, player.pos.y + 2.4, player.pos.z + f.z * 5.0);
 
-  const specs = [
-    { d: 7.6, l: 6.2, phase: 1.4, lean: 0.5, scale: 1.18 },
-    { d: 7.0, l: -6.2, phase: 2.9, lean: 0.48, scale: 1.08 },
-  ];
-  stageHills(center.x, center.z, player.yaw, {
-    base: ground - 1,
-    seed: 0x0def,
-    mounds: [
-      { d: 18, l: -12, r: 9, h: 4 },
-      { d: 21, l: 2, r: 10, h: 5 },
-      { d: 19, l: 14, r: 9, h: 4.5 },
-    ],
-  });
-  stageBackdrop(center.x, center.z, player.yaw, [{ d: 15, l: -9 }, { d: 18, l: 8 }, { d: 20, l: -2 }]);
-  for (const spec of specs) {
-    const x = player.pos.x + f.x * spec.d + r.x * spec.l;
-    const z = player.pos.z + f.z * spec.d + r.z * spec.l;
+  for (const [d, l, phase, scale] of [[6.2, 3.8, 1.4, 1.18], [7.0, -3.8, 2.9, 1.08]]) {
+    const x = player.pos.x + f.x * d + r.x * l;
+    const z = player.pos.z + f.z * d + r.z * l;
+    if (!Number.isFinite(world.surfaceY(x, z))) continue;
     const tree = stageTreeAt(x, z, {
-      phase: spec.phase,
-      lean: spec.lean,
+      phase,
+      lean: 0.5,
       facing: yawTo(x, z, camX, camZ),
       alert: 'angry',
       enraged: true,
     });
-    tree.group.scale.setScalar(spec.scale);
+    tree.group.scale.setScalar(scale);
     tree.glanceAt(camX, camZ);
     enragedSparks(tree);
     treeDustBurst(tree, 3);

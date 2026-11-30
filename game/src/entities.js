@@ -274,14 +274,16 @@ export class LivingTree {
     }
 
     if (speed > 0) {
-      p.x += dirX * speed * dt;
-      p.z += dirZ * speed * dt;
-      p.x = clamp(p.x, 2, SIZE - 2);
-      p.z = clamp(p.z, 2, SIZE - 2);
-      this.walkPhase += dt * speed * 2.6;
-      const gy = world.surfaceY(p.x, p.z);
-      if (Number.isFinite(gy)) p.y += (gy - p.y) * Math.min(1, dt * 12);
-      this.group.rotation.y = turnToward(this.group.rotation.y, Math.atan2(dirX, dirZ), dt);
+      const nx = clamp(p.x + dirX * speed * dt, 2, SIZE - 2);
+      const nz = clamp(p.z + dirZ * speed * dt, 2, SIZE - 2);
+      const gy = world.surfaceY(nx, nz);
+      if (Number.isFinite(gy)) {
+        p.x = nx;
+        p.z = nz;
+        this.walkPhase += dt * speed * 2.6;
+        p.y += (gy - p.y) * Math.min(1, dt * 12);
+        this.group.rotation.y = turnToward(this.group.rotation.y, Math.atan2(dirX, dirZ), dt);
+      }
     } else {
       const gy = world.surfaceY(p.x, p.z);
       if (Number.isFinite(gy)) p.y += (gy - p.y) * Math.min(1, dt * 8);
@@ -421,14 +423,16 @@ export class StoneCreature {
     let speed = 0;
     if (this.state === 'flee') {
       speed = 3.6;
-      p.x += (dx / dist) * speed * dt;
-      p.z += (dz / dist) * speed * dt;
-      p.x = clamp(p.x, 2, SIZE - 2);
-      p.z = clamp(p.z, 2, SIZE - 2);
-      this.walkPhase += dt * speed * 3.4;
-      this.group.rotation.y = turnToward(this.group.rotation.y, Math.atan2(dx, dz), dt, 10);
-      const gy = world.surfaceY(p.x, p.z);
-      if (Number.isFinite(gy)) p.y += (gy - p.y) * Math.min(1, dt * 14);
+      const nx = clamp(p.x + (dx / dist) * speed * dt, 2, SIZE - 2);
+      const nz = clamp(p.z + (dz / dist) * speed * dt, 2, SIZE - 2);
+      const gy = world.surfaceY(nx, nz);
+      if (Number.isFinite(gy)) {
+        p.x = nx;
+        p.z = nz;
+        this.walkPhase += dt * speed * 3.4;
+        this.group.rotation.y = turnToward(this.group.rotation.y, Math.atan2(dx, dz), dt, 10);
+        p.y += (gy - p.y) * Math.min(1, dt * 14);
+      }
     } else {
       const gy = world.surfaceY(p.x, p.z);
       if (Number.isFinite(gy)) p.y += (gy - p.y) * Math.min(1, dt * 8);
@@ -468,7 +472,15 @@ export class ElementalBlock {
     group.add(body);
 
     const material = element === 'water'
-      ? new THREE.MeshLambertMaterial({ map: tiles.water, transparent: true, opacity: 0.88, depthWrite: false })
+      ? new THREE.MeshLambertMaterial({
+        map: tiles.water,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: tiles.water,
+        emissiveIntensity: 0.5,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      })
       : new THREE.MeshLambertMaterial({
         map: tiles.magma,
         emissive: new THREE.Color(0xff6a12),

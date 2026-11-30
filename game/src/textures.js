@@ -151,14 +151,14 @@ function leaves(ctx, rng) {
 }
 
 function water(ctx, rng) {
-  fill(ctx, '#35c6da');
+  fill(ctx, '#2a7fff');
   for (let i = 0; i < 5; i++) {
     const x = Math.floor(rng() * 10);
     const y = 2 + Math.floor(rng() * 12);
-    ctx.fillStyle = '#7ce8f2';
+    ctx.fillStyle = '#8fdcff';
     ctx.fillRect(x, y, 3, 1);
   }
-  speckle(ctx, rng, ['#2198ae', '#5adbe8', '#a8f4fa'], 26);
+  speckle(ctx, rng, ['#1552c9', '#5cc6f2', '#c8f2ff'], 26);
 }
 
 function magma(ctx, rng) {
@@ -320,7 +320,7 @@ const ICON_PAINTERS = {
   },
   turf: (ctx) => blockIcon(ctx, '#3fbf6e', '#5aa06a', '#3d7b4d', '#1d3b24'),
   granite: (ctx) => blockIcon(ctx, '#a3a7b0', '#8f939b', '#6d717a', '#3a3d44'),
-  water: (ctx) => blockIcon(ctx, '#7ce8f2', '#35c6da', '#2198ae', '#0f4a56'),
+  water: (ctx) => blockIcon(ctx, '#8fdcff', '#2a7fff', '#1552c9', '#0b2a6b'),
   magma: (ctx) => blockIcon(ctx, '#ffd447', '#ef6a17', '#b83c0c', '#5c1a05'),
   keg: (ctx) => {
     blockIcon(ctx, '#6b472b', '#5a3a24', '#3f2716', '#2a170c');
